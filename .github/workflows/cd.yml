@@ -1,0 +1,61 @@
+name: CD
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construir imagen Docker
+        run: docker build -t inventori:${{ github.sha }} .
+      - name: Empaquetar imagen como artefacto
+        run: docker save inventori:${{ github.sha }} -o inventori.tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: imagen-inventori
+          path: inventori.tar
+
+  desplegar:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      max-parallel: 1
+      matrix:
+        ambiente: [pruebas, preproduccion, produccion]
+    environment: ${{ matrix.ambiente }}
+    env:
+      COMPOSE_FILE: docker-compose.release.yml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: imagen-inventori
+      - name: Cargar imagen
+        run: |
+          docker load -i inventori.tar
+          docker tag inventori:${{ github.sha }} inventori:latest
+      - name: Generar APP_KEY
+        run: echo "APP_KEY=base64:$(openssl rand -base64 32)" >> $GITHUB_ENV
+      - name: Levantar contenedores (${{ matrix.ambiente }})
+        run: docker compose up -d --no-build
+      - name: Migraciones
+        run: |
+          sleep 15
+          docker compose exec -T app php artisan migrate --force
+      - name: Prueba de humo (login responde)
+        run: |
+          for i in $(seq 1 20); do curl -fs http://localhost:8080/login > /dev/null && break || sleep 5; done
+          curl -f http://localhost:8080/login
+      - name: Logs si falla
+        if: failure()
+        run: docker compose logs
+      - name: Apagar entorno
+        if: always()
+        run: docker compose down -v
