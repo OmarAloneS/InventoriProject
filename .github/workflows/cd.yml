@@ -51,8 +51,9 @@ jobs:
           docker compose exec -T app php artisan migrate --force
       - name: Prueba de humo (login responde)
         run: |
-          for i in $(seq 1 20); do curl -fs http://localhost:8080/login > /dev/null && break || sleep 5; done
-          curl -f http://localhost:8080/login
+          echo "Ambiente: ${{ matrix.ambiente }}"
+          for i in $(seq 1 20); do curl -fs -o /dev/null http://localhost:8080/login && break || sleep 5; done
+          for i in 1 2 3 4 5; do curl -f -s -o /dev/null -w "Peticion $i - HTTP %{http_code} - %{time_total}s\n" http://localhost:8080/login; done
       - name: Logs si falla
         if: failure()
         run: docker compose logs
